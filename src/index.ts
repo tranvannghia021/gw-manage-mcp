@@ -1,6 +1,6 @@
 import express from "express";
 import * as db from "./db.ts";
-import { mcpHandler } from "./gateway.ts";
+import { aiStatus, mcpHandler, suggestDescription } from "./gateway.ts";
 import { Manager, reap } from "./manager.ts";
 
 const manager = new Manager();
@@ -27,6 +27,18 @@ app.all("/mcp/:name", auth, wrap(async (req, res, next) => {
 
 app.get("/api/servers", auth, wrap(async (_req, res) => {
   res.json((await db.list()).map((s) => ({ ...s, ...manager.status(s.name) })));
+}));
+
+app.get("/api/ai-status", auth, (_req, res) => void res.json(aiStatus()));
+
+app.post("/api/suggest-description", auth, wrap(async (req, res) => {
+  const b = req.body ?? {};
+  const tools = typeof b.name === "string" && manager.status(b.name).status === "running" ? manager.allTools(b.name).map((t) => t.name.split("__")[1] ?? t.name) : undefined;
+  try {
+    res.json(await suggestDescription({ ...b, tools }));
+  } catch (e: any) {
+    res.status(e.status ?? 500).json({ error: String(e.message ?? e) });
+  }
 }));
 
 app.put("/api/servers/:name", auth, wrap(async (req, res) => {

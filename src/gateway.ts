@@ -87,9 +87,51 @@ async function searchTools(manager: Manager, query: string, limit = 8) {
   };
 }
 
+type Session = { server: Server; transport: StreamableHTTPServerTransport; client: string; sampling: boolean; lastSeen: number };
+const sessions = new Map<string, Session>();
+// Sessions only vanish when the transport closes; a client that dies silently would otherwise look connected forever.
+const LIVE_MS = 2 * 60_000;
+const live = () => [...sessions.values()].filter((s) => Date.now() - s.lastSeen < LIVE_MS);
+
+/** Which AI clients are attached right now, and whether they can be asked to generate text (MCP sampling). */
+export function aiStatus() {
+  const clients = live().map((s) => ({ name: s.client, sampling: s.sampling }));
+  return { connected: clients.length > 0, clients };
+}
+
+export type SuggestInput = { name?: string; type?: string; command?: string; args?: string[]; url?: string; description?: string; tools?: string[]; answers?: string };
+
+/** Asks a connected AI (via MCP sampling) to write the server description, or to ask clarifying questions when the input is too vague. */
+export async function suggestDescription(i: SuggestInput): Promise<{ description?: string; questions?: string[] }> {
+  const s = live().filter((x) => x.sampling).sort((a, b) => b.lastSeen - a.lastSeen)[0];
+  if (!s) {
+    const names = live().map((x) => x.client).join(", ");
+    throw Object.assign(new Error(names ? `${names} does not support sampling, so it cannot generate text for the gateway` : "no AI client is connected to the gateway"), { status: 409 });
+  }
+  const facts = JSON.stringify({ name: i.name, type: i.type, command: i.command, args: i.args, url: i.url, tools: i.tools?.slice(0, 40), draft: i.description, user_answers: i.answers });
+  const r = await s.server.createMessage(
+    {
+      systemPrompt:
+        "You write the one-line description of an MCP server that is shown to an AI so it knows when to use that server. " +
+        "Reply with JSON only: {\"description\": \"...\"} (max 140 chars, English, say what system it is and what it can do), " +
+        "or, if the facts are too vague to describe it honestly, {\"questions\": [\"...\"]} with at most 2 short questions. " +
+        "Never invent capabilities the facts don't support.",
+      messages: [{ role: "user", content: { type: "text", text: facts } }],
+      maxTokens: 300,
+    },
+    { timeout: 30_000 },
+  );
+  const text = r.content.type === "text" ? r.content.text : "";
+  const m = text.match(/\{[\s\S]*\}/);
+  if (!m) throw new Error("AI returned no JSON");
+  const j = JSON.parse(m[0]);
+  if (Array.isArray(j.questions) && j.questions.length) return { questions: j.questions.slice(0, 2).map(String) };
+  if (typeof j.description !== "string" || !j.description.trim()) throw new Error("AI returned no description");
+  return { description: j.description.trim() };
+}
+
 /** Express handler for /mcp (all servers) and /mcp/:name (one server): one MCP Server per client session. */
 export function mcpHandler(manager: Manager) {
-  const sessions = new Map<string, { server: Server; transport: StreamableHTTPServerTransport }>();
 
   manager.on("changed", () => {
     for (const s of sessions.values()) s.server.sendToolListChanged().catch(() => {});
@@ -153,12 +195,18 @@ export function mcpHandler(manager: Manager) {
       });
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: randomUUID,
-        onsessioninitialized: (sid) => sessions.set(sid, { server, transport }),
+        onsessioninitialized: (sid) => sessions.set(sid, sess),
       });
+      const sess: Session = { server, transport, client: "unknown", sampling: false, lastSeen: Date.now() };
+      server.oninitialized = () => {
+        sess.client = server.getClientVersion()?.name ?? "unknown";
+        sess.sampling = !!server.getClientCapabilities()?.sampling;
+      };
       transport.onclose = () => transport.sessionId && sessions.delete(transport.sessionId);
       await server.connect(transport);
-      s = { server, transport };
+      s = sess;
     }
+    s.lastSeen = Date.now();
     await s.transport.handleRequest(req, res, req.body);
   };
 }
