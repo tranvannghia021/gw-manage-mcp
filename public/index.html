@@ -401,7 +401,7 @@ async function loadAi() {
   const el = $("aistat");
   el.classList.toggle("on", ai.connected);
   el.lastChild.textContent = ai.connected
-    ? "Connected: " + ai.clients.map((c) => c.name + (c.sampling ? "" : " (no sampling)")).join(", ")
+    ? "Connected: " + [...Map.groupBy(ai.clients, (c) => c.name + (c.sampling ? "" : " (no sampling)"))].map(([k, v]) => k + (v.length > 1 ? " ×" + v.length : "")).join(", ")
     : "Disconnected";
   const can = ai.clients.some((c) => c.sampling);
   $("f-ai").disabled = !can;
