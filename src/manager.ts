@@ -30,7 +30,7 @@ type Entry = {
  * DB (so a restart doesn't force re-login), and hands the authorization URL to the caller instead
  * of opening a browser itself (this process is headless; the dashboard shows the link).
  */
-class DbOAuthProvider implements OAuthClientProvider {
+export class DbOAuthProvider implements OAuthClientProvider {
   private saved: OAuthState;
   authUrl?: string;
   private name: string;
@@ -61,6 +61,16 @@ class DbOAuthProvider implements OAuthClientProvider {
   }
   async saveTokens(t: OAuthTokens) {
     this.saved.tokens = t;
+    await db.setOAuth(this.name, this.saved);
+  }
+  /**
+   * Called by the SDK when the auth server rejects what we stored (e.g. a revoked refresh token). Without it the
+   * dead token is retried forever and the server stays "crashed" with no way to log in again.
+   */
+  async invalidateCredentials(scope: "all" | "client" | "tokens" | "verifier" | "discovery") {
+    if (scope === "all" || scope === "tokens") delete this.saved.tokens;
+    if (scope === "all" || scope === "client") delete this.saved.clientInformation;
+    if (scope === "all" || scope === "verifier") delete this.saved.codeVerifier;
     await db.setOAuth(this.name, this.saved);
   }
   redirectToAuthorization(url: URL) {
